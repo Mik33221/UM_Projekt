@@ -1,0 +1,11 @@
+{
+  "seed": 42,
+  "test_size": 0.2,
+  "folds": 5,
+  "feature_set": "basic",
+  "models": ["dummy", "cart", "ridge", "svr", "mlp"],
+  "group_aware": true,
+  "epochs": 20,
+  "batch_size": 64,
+  "learning_rate": 0.001
+}
