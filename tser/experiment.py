@@ -6,6 +6,7 @@ from sklearn.metrics import mean_squared_error, mean_absolute_error, r2_score
 from .features import extract_basic
 from .models import build_model
 from .deep_models import fit_predict_deep
+from sklearn.feature_selection import VarianceThreshold
 
 DEEP = {"cnn", "bigru_attention", "patch_transformer"}
 
@@ -21,6 +22,7 @@ def run_experiment(X, y, groups, cfg, output, models_override=None):
     # Wydzielony test. Przy grupach split po grupach, nie po oknach.
     indices = np.arange(len(y))
     if groups is not None and cfg.get("group_aware", True):
+        print("Groups not None")
         unique = np.unique(groups)
         g_train, g_test = train_test_split(unique, test_size=cfg.get("test_size", .2),
                                             random_state=seed)
@@ -34,6 +36,21 @@ def run_experiment(X, y, groups, cfg, output, models_override=None):
 
     # Deterministyczna ekstrakcja nie estymuje parametrów; skalery i selekcja są w pipeline.
     Ftr, Fte = extract_basic(Xtr), extract_basic(Xte)
+
+    if cfg.get("feature_selection", True):
+        # Selekcja cech o zerowej wariancji.
+        selector = VarianceThreshold(threshold=(.8 * (1 - .8)))
+        n_before = Ftr.shape[1]
+
+        Ftr = selector.fit_transform(Ftr)
+        Fte = selector.transform(Fte)
+
+        n_after = Ftr.shape[1]
+
+        print(f"Liczba cech przed: {n_before}")
+        print(f"Liczba cech po: {n_after}")
+        print(f"Usunięto: {n_before - n_after}")
+
     cv_rows = []
     if gtr is not None and cfg.get("group_aware", True):
         n_splits = min(int(cfg.get("folds", 5)), len(np.unique(gtr)))

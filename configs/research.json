@@ -3,6 +3,7 @@
   "test_size": 0.2,
   "folds": 5,
   "feature_set": "basic",
+  "feature_selection": false,
   "models": ["dummy", "cart", "ridge", "svr", "mlp", "lightgbm", "catboost"],
   "group_aware": true,
   "epochs": 50,
