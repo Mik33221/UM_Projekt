@@ -23,11 +23,11 @@ def build_model(name, seed=42):
         return make_pipeline(StandardScaler(),
             MLPRegressor(hidden_layer_sizes=(128, 64), early_stopping=True,
                          max_iter=800, random_state=seed))
-    if name == "lightgbm":
+    if name in ("lightgbm", "catch22_lgbm", "tsfresh_lgbm"):
         from lightgbm import LGBMRegressor
         return make_pipeline(LGBMRegressor(n_estimators=300, learning_rate=.03,
                                            num_leaves=31, random_state=seed, verbosity=-1))
-    if name == "catboost":
+    if name in ("catboost", "catch22_catboost", "tsfresh_catboost"):
         from catboost import CatBoostRegressor
         return make_pipeline(CatBoostRegressor(iterations=500, depth=6, learning_rate=.03,
                                                verbose=False, random_seed=seed))

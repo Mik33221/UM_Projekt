@@ -15,12 +15,12 @@ from sklearn.metrics import (
 from sklearn.feature_selection import VarianceThreshold
 from scipy.stats import f as f_distribution
 
-from .features import extract_basic
+from .features import extract_basic, extract_catch22, extract_tsfresh
 from .models import build_model
 from .deep_models import fit_predict_deep
 
 
-DEEP = {"cnn", "bigru_attention", "patch_transformer"}
+DEEP = {"cnn", "bigru_attention", "patch_transformer", "inceptiontime", "patchtst"}
 
 
 def metrics(y, pred):
@@ -60,17 +60,22 @@ def create_5x2_splits(n, groups=None, seed=42, group_aware=True):
     return splits
 
 
-def prepare_features(X_train, X_test, cfg):
-
-    F_train = extract_basic(X_train)
-    F_test = extract_basic(X_test)
+def prepare_features(X_train, X_test, cfg, name="basic"):
+    if name.startswith("catch22_"):
+        F_train = extract_catch22(X_train)
+        F_test = extract_catch22(X_test)
+    elif name.startswith("tsfresh_"):
+        mode = cfg.get("tsfresh_mode", "efficient")
+        F_train = extract_tsfresh(X_train, mode=mode)
+        F_test = extract_tsfresh(X_test, mode=mode)
+    else:
+        F_train = extract_basic(X_train)
+        F_test = extract_basic(X_test)
 
     if cfg.get("feature_selection", True):
-
         selector = VarianceThreshold(
             threshold=float(cfg.get("variance_threshold", 0.0))
         )
-
         F_train = selector.fit_transform(F_train)
         F_test = selector.transform(F_test)
 
@@ -233,7 +238,15 @@ def run_experiment(X, y, groups, cfg, output, models_override=None):
 
                     reg.fit(A, ytr)
                     pred = reg.predict(B)
+                elif name == "quant":
 
+                    from aeon.regression.interval_based import QUANTRegressor
+
+                    reg = QUANTRegressor(
+                        random_state=seed + repeat * 2 + direction
+                    )
+                    reg.fit(Xtr, ytr)
+                    pred = reg.predict(Xte)
                 else:
 
                     Ftr, Fte = prepare_features(Xtr, Xte, cfg)

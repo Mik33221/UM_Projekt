@@ -34,6 +34,26 @@ def extract_basic(X):
     """Deterministyczna ekstrakcja cech; nie uczy parametrów na całym zbiorze."""
     return np.asarray([[v for ch in sample for v in _one_channel(ch)] for sample in X],
                       dtype=np.float32)
+def extract_catch22(X):
+    """Ekstrakcja 24 cech catch22 (wraz ze średnią i odchyleniem standardowym)."""
+    from aeon.transformations.collection.feature_based import Catch22
+    X_clean = np.nan_to_num(np.asarray(X, dtype=float), nan=0.0)
+    transformer = Catch22(catch24=True, replace_nans=True)
+    F = transformer.fit_transform(X_clean)
+    return np.nan_to_num(np.asarray(F, dtype=np.float32), nan=0.0, posinf=0.0, neginf=0.0)
+
+
+def extract_tsfresh(X, mode="efficient"):
+    """Ekstrakcja cech tsfresh (domyślnie zestaw 'efficient')."""
+    from aeon.transformations.collection.feature_based import TSFresh
+    X_clean = np.nan_to_num(np.asarray(X, dtype=float), nan=0.0)
+    transformer = TSFresh(
+        default_fc_parameters=mode,
+        show_warnings=False,
+        n_jobs=-1,
+    )
+    F = transformer.fit_transform(X_clean)
+    return np.nan_to_num(np.asarray(F, dtype=np.float32), nan=0.0, posinf=0.0, neginf=0.0)
 
 def feature_names(n_channels):
     base = ["mean","std","min","max","median","range","rms","skew","kurtosis",

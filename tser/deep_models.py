@@ -1,8 +1,11 @@
 import numpy as np
 import torch
+from aeon.regression.deep_learning import InceptionTimeRegressor
 from torch import nn
 from torch.utils.data import DataLoader, TensorDataset
 from sklearn.preprocessing import StandardScaler
+from tsai.models.PatchTST import PatchTST
+
 
 class CNNRegressor(nn.Module):
     def __init__(self, channels):
@@ -58,10 +61,18 @@ def fit_predict_deep(name, X_train, y_train, X_eval, epochs=30, batch_size=64,
     ev = X_eval.transpose(0,2,1).reshape(-1,c)
     tr = scaler.fit_transform(tr).reshape(n,length,c).transpose(0,2,1)
     ev = scaler.transform(ev).reshape(len(X_eval),length,c).transpose(0,2,1)
-    if name == "cnn": model = CNNRegressor(c)
-    elif name == "bigru_attention": model = BiGRUAttention(c)
-    elif name == "patch_transformer": model = PatchTransformer(c, length)
-    else: raise ValueError(name)
+    if name == "cnn":
+        model = CNNRegressor(c)
+    elif name == "bigru_attention":
+        model = BiGRUAttention(c)
+    elif name == "patch_transformer":
+        model = PatchTransformer(c, length)
+    elif name == "inceptiontime":
+        model = InceptionTimeRegressor(c)
+    elif name == "patchtst":
+        model = PatchTST(c, length)
+    else:
+        raise ValueError(name)
     model.to(device)
     train_ds = TensorDataset(torch.tensor(tr, dtype=torch.float32),
                              torch.tensor(y_train, dtype=torch.float32))
