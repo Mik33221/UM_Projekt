@@ -2,6 +2,7 @@ import json
 import os
 import warnings
 import itertools
+import time
 
 import numpy as np
 import pandas as pd
@@ -43,7 +44,6 @@ def create_5x2_splits(n, groups=None, seed=42, group_aware=True):
 
     for repeat in range(5):
 
-
         a, b = train_test_split(
             indices,
             test_size=0.5,
@@ -56,7 +56,7 @@ def create_5x2_splits(n, groups=None, seed=42, group_aware=True):
 
         # Drugi kierunek - zamiana treningu i testu
         splits.append((repeat, 2, b, a))
-
+        
     return splits
 
 
@@ -193,17 +193,37 @@ def run_experiment(X, y, groups, cfg, output, models_override=None):
 
     rows = []
     successful_models = []
+    
+    feature_cache = {}
 
     for name in names:
         print(f"\nModel: {name}")
         model_results = []
         try:
+            if name not in DEEP and name not in ("multirocket", "quant"):
+                feat_key = (
+                    "catch22" if name.startswith("catch22_")
+                    else "tsfresh" if name.startswith("tsfresh_")
+                    else "basic"
+                )
+                if feat_key not in feature_cache:
+                    print(f"  Ekstrakcja cech: {feat_key}...")
+                    if feat_key == "catch22":
+                        feature_cache[feat_key] = extract_catch22(X)
+                    elif feat_key == "tsfresh":
+                        mode = cfg.get("tsfresh_mode", "efficient")
+                        feature_cache[feat_key] = extract_tsfresh(X, mode=mode)
+                    else:
+                        feature_cache[feat_key] = extract_basic(X)
+
             for repeat, direction, train_idx, test_idx in splits:
                 Xtr = X[train_idx]
                 Xte = X[test_idx]
 
                 ytr = y[train_idx]
                 yte = y[test_idx]
+
+                t0 = time.time()
 
                 if name in DEEP:
 
@@ -248,8 +268,15 @@ def run_experiment(X, y, groups, cfg, output, models_override=None):
                     reg.fit(Xtr, ytr)
                     pred = reg.predict(Xte)
                 else:
+                    F_all = feature_cache[feat_key]
+                    Ftr, Fte = F_all[train_idx], F_all[test_idx]
 
-                    Ftr, Fte = prepare_features(Xtr, Xte, cfg, name=name)
+                    if cfg.get("feature_selection", True):
+                        selector = VarianceThreshold(
+                            threshold=float(cfg.get("variance_threshold", 0.0))
+                        )
+                        Ftr = selector.fit_transform(Ftr)
+                        Fte = selector.transform(Fte)
 
                     model = build_model(
                         name,
@@ -267,6 +294,7 @@ def run_experiment(X, y, groups, cfg, output, models_override=None):
                     "direction": direction,
                     **result
                 })
+                print(f"  [{name}] repeat={repeat} dir={direction} -> {time.time() - t0:.2f} s")
 
             rows.extend(model_results)
             successful_models.append(name)

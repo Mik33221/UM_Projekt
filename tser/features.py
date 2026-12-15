@@ -50,10 +50,12 @@ def extract_tsfresh(X, mode="efficient"):
     transformer = TSFresh(
         default_fc_parameters=mode,
         show_warnings=False,
-        n_jobs=-1,
+        disable_progressbar=True,
+        n_jobs=4,
     )
     F = transformer.fit_transform(X_clean)
     return np.nan_to_num(np.asarray(F, dtype=np.float32), nan=0.0, posinf=0.0, neginf=0.0)
+
 
 def feature_names(n_channels):
     base = ["mean","std","min","max","median","range","rms","skew","kurtosis",

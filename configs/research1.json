@@ -4,10 +4,17 @@
   "folds": 5,
   "feature_set": "basic",
   "feature_selection": false,
-  "models": ["inceptiontime",
-    "patchtst"],
+  "models": [
+    "inceptiontime",
+    "patchtst",
+    "multirocket",
+    "catch22_lgbm",
+    "catch22_catboost",
+    "tsfresh_lgbm",
+    "tsfresh_catboost"
+  ],
   "group_aware": true,
   "epochs": 50,
-  "batch_size": 64,
+  "batch_size": 16,
   "learning_rate": 0.001
 }
