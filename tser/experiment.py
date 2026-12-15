@@ -249,7 +249,7 @@ def run_experiment(X, y, groups, cfg, output, models_override=None):
                     pred = reg.predict(Xte)
                 else:
 
-                    Ftr, Fte = prepare_features(Xtr, Xte, cfg)
+                    Ftr, Fte = prepare_features(Xtr, Xte, cfg, name=name)
 
                     model = build_model(
                         name,
@@ -271,8 +271,14 @@ def run_experiment(X, y, groups, cfg, output, models_override=None):
             rows.extend(model_results)
             successful_models.append(name)
 
+
         except Exception as e:
-            warnings.warn(f"Model {name} pominięty: {e}")
+
+            import traceback
+
+            print(f"\n--- BŁĄD DLA MODELU {name} ---")
+
+            traceback.print_exc()
 
     # Wyniki wszystkich 10 podziałów
     cv = pd.DataFrame(rows)

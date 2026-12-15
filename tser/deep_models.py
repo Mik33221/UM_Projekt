@@ -50,45 +50,59 @@ class PatchTransformer(nn.Module):
         z = self.encoder(self.proj(x) + self.pos[:, :x.shape[1]])
         return self.head(z.mean(dim=1)).squeeze(-1)
 
+
 def fit_predict_deep(name, X_train, y_train, X_eval, epochs=30, batch_size=64,
                      lr=1e-3, seed=42):
     torch.manual_seed(seed)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    # skalowanie kanałowe dopasowane tylko do treningu
+
     n, c, length = X_train.shape
     scaler = StandardScaler()
-    tr = X_train.transpose(0,2,1).reshape(-1,c)
-    ev = X_eval.transpose(0,2,1).reshape(-1,c)
-    tr = scaler.fit_transform(tr).reshape(n,length,c).transpose(0,2,1)
-    ev = scaler.transform(ev).reshape(len(X_eval),length,c).transpose(0,2,1)
+    tr = X_train.transpose(0, 2, 1).reshape(-1, c)
+    ev = X_eval.transpose(0, 2, 1).reshape(-1, c)
+    tr = scaler.fit_transform(tr).reshape(n, length, c).transpose(0, 2, 1)
+    ev = scaler.transform(ev).reshape(len(X_eval), length, c).transpose(0, 2, 1)
+
+    # InceptionTimeRegressor z aeon ma własną metodę fit/predict
+    if name == "inceptiontime":
+        model = InceptionTimeRegressor(
+            n_epochs=epochs,
+            batch_size=batch_size,
+            random_state=seed
+        )
+        model.fit(tr, y_train)
+        return model.predict(ev).ravel()
+
     if name == "cnn":
         model = CNNRegressor(c)
     elif name == "bigru_attention":
         model = BiGRUAttention(c)
     elif name == "patch_transformer":
         model = PatchTransformer(c, length)
-    elif name == "inceptiontime":
-        model = InceptionTimeRegressor(c)
     elif name == "patchtst":
-        model = PatchTST(c, length)
+        model = PatchTST(c_in=c, seq_len=length, c_out=1)
     else:
         raise ValueError(name)
+
     model.to(device)
     train_ds = TensorDataset(torch.tensor(tr, dtype=torch.float32),
                              torch.tensor(y_train, dtype=torch.float32))
     loader = DataLoader(train_ds, batch_size=batch_size, shuffle=True)
     opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-4)
     loss_fn = nn.MSELoss()
+
     model.train()
     for _ in range(epochs):
         for xb, yb in loader:
             xb, yb = xb.to(device), yb.to(device)
             opt.zero_grad()
-            loss = loss_fn(model(xb), yb)
+            out = model(xb).squeeze(-1)  # .squeeze(-1) naprawia kształt dla PatchTST
+            loss = loss_fn(out, yb)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             opt.step()
+
     model.eval()
     with torch.no_grad():
-        pred = model(torch.tensor(ev, dtype=torch.float32).to(device)).cpu().numpy()
+        pred = model(torch.tensor(ev, dtype=torch.float32).to(device)).squeeze(-1).cpu().numpy()
     return pred

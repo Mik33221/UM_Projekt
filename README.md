@@ -65,6 +65,9 @@ Własny zbiór:
 ```bash
 python run_experiment.py --data data/AppliancesEnergy_TRAIN.ts --config configs/research.json --output results/my_runAppliancesEnergy_TRAIN
 ```
+```bash
+python run_experiment.py --data data/BIDMC32HR_TRAIN.ts --config configs/research1.json --output results/my_runBIDMC32HR_TRAIN
+```
 
 Wybrane modele tabelaryczne, GBDT (z cechami `basic`, `catch22` lub `tsfresh`) oraz `MultiRocket` / `QUANT`:
 
