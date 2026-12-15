@@ -61,17 +61,22 @@ class PatchTransformer(nn.Module):
 
 
 class PatchTSTRegressor(nn.Module):
-    """Adapter PatchTST (z tsai) do regresji skalarnej (TSER)."""
+    """Adapter PatchTST (z tsai) do regresji skalarnej (TSER) ze skalowaniem patch_len."""
     def __init__(self, channels, length):
         super().__init__()
-        patch_len = min(16, max(2, length // 4))
+        # Celujemy w ~32-64 patche niezależnie od długości szeregu
+        patch_len = max(4, min(128, length // 48))
         stride = max(1, patch_len // 2)
         self.backbone = PatchTST(
             c_in=channels,
             seq_len=length,
             c_out=1,
             patch_len=patch_len,
-            stride=stride
+            stride=stride,
+            d_model=64,
+            n_heads=4,
+            n_layers=2,
+            d_ff=128
         )
         with torch.no_grad():
             dummy = torch.zeros(1, channels, length)
@@ -81,6 +86,7 @@ class PatchTSTRegressor(nn.Module):
     def forward(self, x):
         z = self.backbone(x).reshape(x.shape[0], -1)
         return self.head(z).squeeze(-1)
+
 
 
 def fit_predict_deep(name, X_train, y_train, X_eval, epochs=30, batch_size=32,
