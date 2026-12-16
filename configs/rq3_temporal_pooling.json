@@ -1,0 +1,22 @@
+{
+  "description": "RQ3: Porównanie agregacji czasowej GAP, GMP oraz Attention Pooling na dwóch szkieletach (CNN i InceptionTime)",
+  "seed": 42,
+  "models": [
+    "cnn_gap",
+    "cnn_gmp",
+    "cnn_attn",
+    "inception_gap",
+    "inception_gmp",
+    "inception_attn"
+  ],
+  "synthetic_params": {
+    "n_samples": 300,
+    "channels": 3,
+    "seq_len": 1000,
+    "motif_len": 24,
+    "noise_std": 1.0
+  },
+  "epochs": 60,
+  "batch_size": 16,
+  "learning_rate": 0.001
+}

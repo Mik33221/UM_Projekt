@@ -1,0 +1,20 @@
+{
+  "description": "2B Ablacja długości - część zbioru (seq_len=2000, 50% z 4000)",
+  "seed": 42,
+  "feature_selection": true,
+  "variance_threshold": 0.0,
+  "tsfresh_mode": "efficient",
+  "models": [
+    "inceptiontime",
+    "patchtst",
+    "catch22_catboost",
+    "tsfresh_lgbm"
+  ],
+  "ablation": {
+    "seq_len": 2000,
+    "seq_mode": "truncate_end"
+  },
+  "epochs": 50,
+  "batch_size": 16,
+  "learning_rate": 0.001
+}

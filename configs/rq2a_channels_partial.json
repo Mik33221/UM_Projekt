@@ -1,0 +1,20 @@
+{
+  "description": "2A Ablacja kanałów - część zbioru (12 kanałów, 50% z 24)",
+  "seed": 42,
+  "feature_selection": true,
+  "variance_threshold": 0.0,
+  "tsfresh_mode": "efficient",
+  "models": [
+    "inceptiontime",
+    "patchtst",
+    "catch22_catboost",
+    "tsfresh_lgbm"
+  ],
+  "ablation": {
+    "max_channels": 12,
+    "channel_mode": "variance"
+  },
+  "epochs": 50,
+  "batch_size": 16,
+  "learning_rate": 0.001
+}
