@@ -64,7 +64,6 @@ class PatchTSTRegressor(nn.Module):
     """Adapter PatchTST (z tsai) do regresji skalarnej (TSER) ze skalowaniem patch_len."""
     def __init__(self, channels, length):
         super().__init__()
-        # Celujemy w ~32-64 patche niezależnie od długości szeregu
         patch_len = max(4, min(128, length // 48))
         stride = max(1, patch_len // 2)
         self.backbone = PatchTST(
@@ -88,9 +87,22 @@ class PatchTSTRegressor(nn.Module):
         return self.head(z).squeeze(-1)
 
 
+def _batched_predict(model, data_np, batch_size, device, use_cuda):
+    model.eval()
+    ds = TensorDataset(torch.tensor(data_np, dtype=torch.float32))
+    loader = DataLoader(ds, batch_size=batch_size, shuffle=False)
+    preds = []
+    with torch.no_grad():
+        for (xb,) in loader:
+            xb = xb.to(device)
+            with torch.amp.autocast("cuda", enabled=use_cuda):
+                out = model(xb).squeeze(-1)
+            preds.append(np.atleast_1d(out.float().cpu().numpy()))
+    return np.concatenate(preds, axis=0)
 
-def fit_predict_deep(name, X_train, y_train, X_eval, epochs=30, batch_size=32,
-                     lr=1e-3, seed=42):
+
+def fit_predict_deep(name, X_train, y_train, X_eval, epochs=30, batch_size=16,
+                     lr=1e-3, seed=42, return_details=False):
     torch.manual_seed(seed)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     use_cuda = device.type == "cuda"
@@ -106,11 +118,10 @@ def fit_predict_deep(name, X_train, y_train, X_eval, epochs=30, batch_size=32,
     opt = None
     train_ds = None
     loader = None
-    eval_ds = None
-    eval_loader = None
     xb = None
     yb = None
     loss = None
+    loss_history = []
 
     try:
         if name == "cnn":
@@ -138,6 +149,7 @@ def fit_predict_deep(name, X_train, y_train, X_eval, epochs=30, batch_size=32,
 
         model.train()
         for _ in range(epochs):
+            epoch_losses = []
             for xb, yb in loader:
                 xb, yb = xb.to(device), yb.to(device)
                 opt.zero_grad(set_to_none=True)
@@ -149,22 +161,17 @@ def fit_predict_deep(name, X_train, y_train, X_eval, epochs=30, batch_size=32,
                 torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
                 scaler_amp.step(opt)
                 scaler_amp.update()
+                epoch_losses.append(float(loss.detach().cpu()))
+            loss_history.append(float(np.mean(epoch_losses)) if epoch_losses else np.nan)
 
-        model.eval()
-        eval_ds = TensorDataset(torch.tensor(ev, dtype=torch.float32))
-        eval_loader = DataLoader(eval_ds, batch_size=batch_size, shuffle=False)
-        preds = []
-        with torch.no_grad():
-            for (xb,) in eval_loader:
-                xb = xb.to(device)
-                with torch.amp.autocast("cuda", enabled=use_cuda):
-                    out = model(xb).squeeze(-1)
-                preds.append(np.atleast_1d(out.float().cpu().numpy()))
-
-        return np.concatenate(preds, axis=0)
+        pred_eval = _batched_predict(model, ev, batch_size, device, use_cuda)
+        if return_details:
+            pred_train = _batched_predict(model, tr, batch_size, device, use_cuda)
+            return pred_eval, pred_train, loss_history
+        return pred_eval
 
     finally:
-        del model, opt, train_ds, loader, eval_ds, eval_loader, xb, yb, loss
+        del model, opt, train_ds, loader, xb, yb, loss
         gc.collect()
         if use_cuda:
             torch.cuda.empty_cache()

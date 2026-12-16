@@ -1,8 +1,9 @@
 import json
 import os
+import time
+import traceback
 import warnings
 import itertools
-import time
 
 import numpy as np
 import pandas as pd
@@ -32,69 +33,114 @@ def metrics(y, pred):
     }
 
 
+def apply_ablation(X, y, cfg):
+    """
+    Przeprowadza kontrolowaną ablację liczby kanałów (2A) i/lub długości sekwencji (2B).
+    Zwraca przekształcone X oraz słownik metadanych ablacji.
+    """
+    ablation = cfg.get("ablation") or {}
+    seed = int(cfg.get("seed", 42))
+    rng = np.random.RandomState(seed)
+
+    X_out = np.asarray(X, dtype=np.float32)
+    orig_n, orig_c, orig_l = X_out.shape
+
+    info = {
+        "orig_channels": int(orig_c),
+        "orig_length": int(orig_l),
+        "used_channels": int(orig_c),
+        "used_length": int(orig_l),
+        "channel_mode": "all",
+        "seq_mode": "all",
+        "selected_channel_indices": list(range(orig_c))
+    }
+
+    # 2A: Ablacja liczby kanałów
+    max_channels = ablation.get("max_channels")
+    channel_ratio = ablation.get("channel_ratio")
+    target_c = None
+    if max_channels is not None:
+        target_c = int(max_channels)
+    elif channel_ratio is not None:
+        target_c = max(1, int(round(orig_c * float(channel_ratio))))
+
+    if target_c is not None and target_c < orig_c:
+        target_c = max(1, target_c)
+        ch_mode = ablation.get("channel_mode", "variance")
+        if ch_mode == "first":
+            idx = np.arange(target_c)
+        elif ch_mode == "random":
+            idx = np.sort(rng.choice(orig_c, size=target_c, replace=False))
+        elif ch_mode == "variance":
+            # Wybór kanałów o najwyższej wariancji sygnału (bez użycia y)
+            ch_var = np.var(X_out, axis=(0, 2))
+            idx = np.sort(np.argsort(ch_var)[::-1][:target_c])
+        else:
+            raise ValueError(f"Nieznany channel_mode: {ch_mode}")
+
+        X_out = X_out[:, idx, :]
+        info["used_channels"] = int(target_c)
+        info["channel_mode"] = ch_mode
+        info["selected_channel_indices"] = [int(i) for i in idx]
+
+    # 2B: Ablacja długości sekwencji
+    seq_len = ablation.get("seq_len")
+    seq_ratio = ablation.get("seq_ratio")
+    target_l = None
+    if seq_len is not None:
+        target_l = int(seq_len)
+    elif seq_ratio is not None:
+        target_l = max(8, int(round(orig_l * float(seq_ratio))))
+
+    if target_l is not None and target_l < orig_l:
+        target_l = max(8, target_l)
+        s_mode = ablation.get("seq_mode", "truncate_end")
+        if s_mode in ("truncate", "truncate_end"):
+            X_out = X_out[:, :, -target_l:]
+        elif s_mode == "truncate_start":
+            X_out = X_out[:, :, :target_l]
+        elif s_mode == "downsample":
+            time_idx = np.linspace(0, orig_l - 1, target_l, dtype=int)
+            X_out = X_out[:, :, time_idx]
+        else:
+            raise ValueError(f"Nieznany seq_mode: {s_mode}")
+
+        info["used_length"] = int(target_l)
+        info["seq_mode"] = s_mode
+
+    return X_out, info
+
+
 def create_5x2_splits(n, groups=None, seed=42, group_aware=True):
     """
     Tworzy 5 powtórzeń 2-fold CV.
     Każde powtórzenie zawiera dwa odwrotne kierunki trening/test.
     """
-
     rng = np.random.RandomState(seed)
     indices = np.arange(n)
     splits = []
 
     for repeat in range(5):
-
         a, b = train_test_split(
             indices,
             test_size=0.5,
             random_state=int(rng.randint(0, 2**31 - 1)),
             shuffle=True
         )
-
-        # Pierwszy kierunek
         splits.append((repeat, 1, a, b))
-
-        # Drugi kierunek - zamiana treningu i testu
         splits.append((repeat, 2, b, a))
-        
+
     return splits
 
 
-def prepare_features(X_train, X_test, cfg, name="basic"):
-    if name.startswith("catch22_"):
-        F_train = extract_catch22(X_train)
-        F_test = extract_catch22(X_test)
-    elif name.startswith("tsfresh_"):
-        mode = cfg.get("tsfresh_mode", "efficient")
-        F_train = extract_tsfresh(X_train, mode=mode)
-        F_test = extract_tsfresh(X_test, mode=mode)
-    else:
-        F_train = extract_basic(X_train)
-        F_test = extract_basic(X_test)
-
-    if cfg.get("feature_selection", True):
-        selector = VarianceThreshold(
-            threshold=float(cfg.get("variance_threshold", 0.0))
-        )
-        F_train = selector.fit_transform(F_train)
-        F_test = selector.transform(F_test)
-
-    return F_train, F_test
-
-
-
 def calculate_5x2_f_test(results, models, metric="RMSE"):
-
     rows = []
 
     for model_a, model_b in itertools.combinations(models, 2):
-
-        # Pięć powtórzeń, po dwa kierunki w każdym
         differences = np.zeros((5, 2), dtype=float)
 
         for repeat in range(5):
             for direction in (1, 2):
-
                 value_a = results.loc[
                     (results["model"] == model_a) &
                     (results["repeat"] == repeat) &
@@ -124,22 +170,16 @@ def calculate_5x2_f_test(results, models, metric="RMSE"):
                     float(value_a.iloc[0]) - float(value_b.iloc[0])
                 )
 
-        # Suma kwadratów różnic z 10 podziałów
         numerator = np.sum(differences ** 2)
-
-        # Wariancja różnic dla każdego z pięciu powtórzeń
         variances = 0.0
 
         for i in range(5):
             d1, d2 = differences[i]
-
             mean_difference = (d1 + d2) / 2.0
-
             variance_i = (
                 (d1 - mean_difference) ** 2 +
                 (d2 - mean_difference) ** 2
             )
-
             variances += variance_i
 
         denominator = 2.0 * variances
@@ -149,10 +189,7 @@ def calculate_5x2_f_test(results, models, metric="RMSE"):
             p_value = np.nan
         else:
             f_stat = numerator / denominator
-
-            p_value = float(
-                f_distribution.sf(f_stat, 10, 5)
-            )
+            p_value = float(f_distribution.sf(f_stat, 10, 5))
 
         rows.append({
             "model_A": model_a,
@@ -170,20 +207,51 @@ def calculate_5x2_f_test(results, models, metric="RMSE"):
     return pd.DataFrame(rows)
 
 
+def _compute_curve_stability(loss_history):
+    """Wylicza metryki stabilności procesu uczenia z historii straty epok."""
+    arr = np.asarray(loss_history, dtype=float)
+    if len(arr) == 0:
+        return {}
+    tail = arr[-min(10, len(arr)):]
+    tail_mean = float(np.mean(tail))
+    tail_std = float(np.std(tail))
+    tail_cv = float(tail_std / (abs(tail_mean) + 1e-12))
+
+    # Liczba wyraźnych skoków straty (> 2x poprzednia epoka)
+    if len(arr) > 1:
+        ratios = arr[1:] / (np.maximum(arr[:-1], 1e-12))
+        spikes = int(np.sum(ratios > 2.0))
+    else:
+        spikes = 0
+
+    return {
+        "final_train_loss": float(arr[-1]),
+        "min_train_loss": float(np.min(arr)),
+        "best_epoch": int(np.argmin(arr) + 1),
+        "loss_tail10_std": tail_std,
+        "loss_tail10_cv": tail_cv,
+        "loss_spikes_count": spikes,
+        "has_nonfinite_loss": bool(not np.all(np.isfinite(arr)))
+    }
+
 
 def run_experiment(X, y, groups, cfg, output, models_override=None):
-
     os.makedirs(output, exist_ok=True)
 
-    seed = int(cfg.get("seed", 42))
-    names = models_override or cfg.get(
-        "models",
-        ["dummy", "cart", "ridge", "svr", "mlp"]
+    # Krok 0: Ablacja wymiarów danych (2A: kanały, 2B: długość sekwencji)
+    X_proc, ablation_info = apply_ablation(X, y, cfg)
+    print(
+        f"Dane po ablacji: X{X_proc.shape} "
+        f"(kanały: {ablation_info['used_channels']}/{ablation_info['orig_channels']}, "
+        f"długość: {ablation_info['used_length']}/{ablation_info['orig_length']})"
     )
 
-    names = list(names)
+    seed = int(cfg.get("seed", 42))
+    names = list(models_override or cfg.get(
+        "models",
+        ["dummy", "cart", "ridge", "svr", "mlp"]
+    ))
 
-    # 5 powtórzeń x 2 kierunki = 10 podziałów
     splits = create_5x2_splits(
         len(y),
         groups=groups,
@@ -192,14 +260,18 @@ def run_experiment(X, y, groups, cfg, output, models_override=None):
     )
 
     rows = []
+    curve_rows = []
     successful_models = []
-    
     feature_cache = {}
 
     for name in names:
-        print(f"\nModel: {name}")
+        print(f"Model: {name}")
         model_results = []
+        model_curves = []
+
         try:
+            # Jednorazowa ekstrakcja cech dla całego zbioru (brak wycieku danych)
+            feat_key = None
             if name not in DEEP and name not in ("multirocket", "quant"):
                 feat_key = (
                     "catch22" if name.startswith("catch22_")
@@ -207,59 +279,53 @@ def run_experiment(X, y, groups, cfg, output, models_override=None):
                     else "basic"
                 )
                 if feat_key not in feature_cache:
-                    print(f"  Ekstrakcja cech: {feat_key}...")
+                    t_feat = time.time()
+                    print(f"  Ekstrakcja cech [{feat_key}]...")
                     if feat_key == "catch22":
-                        feature_cache[feat_key] = extract_catch22(X)
+                        feature_cache[feat_key] = extract_catch22(X_proc)
                     elif feat_key == "tsfresh":
                         mode = cfg.get("tsfresh_mode", "efficient")
-                        feature_cache[feat_key] = extract_tsfresh(X, mode=mode)
+                        feature_cache[feat_key] = extract_tsfresh(X_proc, mode=mode)
                     else:
-                        feature_cache[feat_key] = extract_basic(X)
+                        feature_cache[feat_key] = extract_basic(X_proc)
+                    print(f"  Zakończono ekstrakcję [{feat_key}] -> {feature_cache[feat_key].shape} w {time.time() - t_feat:.2f} s")
 
             for repeat, direction, train_idx, test_idx in splits:
-                Xtr = X[train_idx]
-                Xte = X[test_idx]
-
+                t0 = time.time()
+                Xtr = X_proc[train_idx]
+                Xte = X_proc[test_idx]
                 ytr = y[train_idx]
                 yte = y[test_idx]
 
-                t0 = time.time()
+                loss_history = []
 
                 if name in DEEP:
-
-                    pred = fit_predict_deep(
+                    pred, pred_train, loss_history = fit_predict_deep(
                         name,
                         Xtr,
                         ytr,
                         Xte,
-                        epochs=int(cfg.get("epochs", 20)),
-                        batch_size=int(cfg.get("batch_size", 64)),
+                        epochs=int(cfg.get("epochs", 50)),
+                        batch_size=int(cfg.get("batch_size", 16)),
                         lr=float(cfg.get("learning_rate", 0.001)),
-                        seed=seed + repeat * 2 + direction
+                        seed=seed + repeat * 2 + direction,
+                        return_details=True
                     )
-
                 elif name == "multirocket":
-
-                    from aeon.transformations.collection.convolution_based import (
-                        MultiRocket
-                    )
+                    from aeon.transformations.collection.convolution_based import MultiRocket
                     from sklearn.linear_model import RidgeCV
 
                     transformer = MultiRocket(
                         random_state=seed + repeat * 2 + direction
                     )
-
                     A = transformer.fit_transform(Xtr)
                     B = transformer.transform(Xte)
 
-                    reg = RidgeCV(
-                        alphas=np.logspace(-3, 3, 7)
-                    )
-
+                    reg = RidgeCV(alphas=np.logspace(-3, 3, 7))
                     reg.fit(A, ytr)
                     pred = reg.predict(B)
+                    pred_train = reg.predict(A)
                 elif name == "quant":
-
                     from aeon.regression.interval_based import QUANTRegressor
 
                     reg = QUANTRegressor(
@@ -267,6 +333,7 @@ def run_experiment(X, y, groups, cfg, output, models_override=None):
                     )
                     reg.fit(Xtr, ytr)
                     pred = reg.predict(Xte)
+                    pred_train = reg.predict(Xtr)
                 else:
                     F_all = feature_cache[feat_key]
                     Ftr, Fte = F_all[train_idx], F_all[test_idx]
@@ -282,92 +349,115 @@ def run_experiment(X, y, groups, cfg, output, models_override=None):
                         name,
                         seed + repeat * 2 + direction
                     )
-
                     model.fit(Ftr, ytr)
                     pred = model.predict(Fte)
+                    pred_train = model.predict(Ftr)
 
-                result = metrics(yte, pred)
+                elapsed = time.time() - t0
+                test_res = metrics(yte, pred)
+                train_res = metrics(ytr, pred_train)
+
+                # Luka generalizacji (Generalization Gap)
+                gen_gap_rmse = test_res["RMSE"] - train_res["RMSE"]
+                gen_gap_mae = test_res["MAE"] - train_res["MAE"]
+                gen_ratio_rmse = test_res["RMSE"] / (train_res["RMSE"] + 1e-12)
+
+                stability_info = _compute_curve_stability(loss_history)
+
+                print(
+                    f"  [{name}] rep={repeat} dir={direction} -> "
+                    f"Test RMSE={test_res['RMSE']:.4f}, Train RMSE={train_res['RMSE']:.4f}, "
+                    f"Gap={gen_gap_rmse:.4f} ({elapsed:.2f} s)"
+                )
 
                 model_results.append({
                     "model": name,
+                    "family": "deep" if name in DEEP else "tabular_or_conv",
                     "repeat": repeat,
                     "direction": direction,
-                    **result
+                    "used_channels": ablation_info["used_channels"],
+                    "used_length": ablation_info["used_length"],
+                    "RMSE": test_res["RMSE"],
+                    "MAE": test_res["MAE"],
+                    "R2": test_res["R2"],
+                    "train_RMSE": train_res["RMSE"],
+                    "train_MAE": train_res["MAE"],
+                    "train_R2": train_res["R2"],
+                    "gen_gap_RMSE": gen_gap_rmse,
+                    "gen_gap_MAE": gen_gap_mae,
+                    "gen_ratio_RMSE": gen_ratio_rmse,
+                    "fit_time_s": elapsed,
+                    **stability_info
                 })
-                print(f"  [{name}] repeat={repeat} dir={direction} -> {time.time() - t0:.2f} s")
+
+                for ep_idx, ep_loss in enumerate(loss_history, start=1):
+                    model_curves.append({
+                        "model": name,
+                        "repeat": repeat,
+                        "direction": direction,
+                        "epoch": ep_idx,
+                        "train_loss": ep_loss,
+                        "used_channels": ablation_info["used_channels"],
+                        "used_length": ablation_info["used_length"]
+                    })
 
             rows.extend(model_results)
+            curve_rows.extend(model_curves)
             successful_models.append(name)
 
-
         except Exception as e:
-
-            import traceback
-
-            print(f"\n--- BŁĄD DLA MODELU {name} ---")
-
+            print(f"--- BŁĄD DLA MODELU {name} ---")
             traceback.print_exc()
+            warnings.warn(f"Model {name} pominięty: {e}")
 
-    # Wyniki wszystkich 10 podziałów
     cv = pd.DataFrame(rows)
 
     if cv.empty:
         raise RuntimeError("Żaden model nie zakończył eksperymentu.")
 
-    cv.to_csv(
-        os.path.join(output, "metrics_5x2cv.csv"),
-        index=False
-    )
+    cv.to_csv(os.path.join(output, "metrics_5x2cv.csv"), index=False)
 
-    # Średnie i odchylenia standardowe - statystyki opisowe
-    summary = (
-        cv.groupby("model")[["RMSE", "MAE", "R2"]]
-        .agg(["mean", "std"])
-    )
-
-    summary.to_csv(
-        os.path.join(output, "metrics_summary.csv")
-    )
-
-    if len(successful_models) < 2:
-        raise RuntimeError(
-            "F-test wymaga co najmniej dwóch poprawnie "
-            "wytrenowanych modeli."
+    if curve_rows:
+        pd.DataFrame(curve_rows).to_csv(
+            os.path.join(output, "training_curves.csv"), index=False
         )
 
-    # F-test dla wszystkich par modeli
-    for metric in ["RMSE", "MAE"]:
+    # Podsumowanie generalizacji i stabilności między foldami (mean, std, IQR)
+    agg_cols = ["RMSE", "MAE", "R2", "train_RMSE", "gen_gap_RMSE", "gen_ratio_RMSE", "fit_time_s"]
+    if "loss_tail10_cv" in cv.columns:
+        agg_cols.extend(["loss_tail10_cv", "loss_spikes_count"])
 
-        f_results = calculate_5x2_f_test(
-            cv.melt(
-                id_vars=["model", "repeat", "direction"],
-                value_vars=["RMSE", "MAE", "R2"],
-                var_name="metric",
-                value_name="value"
-            ),
-            successful_models,
-            metric=metric
-        )
+    def iqr(s):
+        return float(np.nanpercentile(s, 75) - np.nanpercentile(s, 25))
 
-        f_results.to_csv(
-            os.path.join(output, f"5x2cv_F_test_{metric}.csv"),
-            index=False
-        )
+    summary = cv.groupby("model")[agg_cols].agg(["mean", "std", iqr])
+    summary.to_csv(os.path.join(output, "metrics_summary.csv"))
+
+    if len(successful_models) >= 2:
+        for metric in ["RMSE", "MAE"]:
+            f_results = calculate_5x2_f_test(
+                cv.melt(
+                    id_vars=["model", "repeat", "direction"],
+                    value_vars=["RMSE", "MAE", "R2"],
+                    var_name="metric",
+                    value_name="value"
+                ),
+                successful_models,
+                metric=metric
+            )
+            f_results.to_csv(
+                os.path.join(output, f"5x2cv_F_test_{metric}.csv"),
+                index=False
+            )
 
     cfg_out = dict(cfg)
     cfg_out["models"] = successful_models
+    cfg_out["ablation_applied"] = ablation_info
     cfg_out["validation"] = "5x2 Cross-Validation"
-    cfg_out["f_test"] = "Dietterich 5x2 CV F-test"
 
-    with open(
-        os.path.join(output, "run_config.json"),
-        "w",
-        encoding="utf-8"
-    ) as f:
+    with open(os.path.join(output, "run_config.json"), "w", encoding="utf-8") as f:
         json.dump(cfg_out, f, indent=2, ensure_ascii=False)
 
-    print("\nZapisano wyniki w:", output)
-    print("\nPodsumowanie:")
-    print(summary)
-
-    print("\nEksperyment zakończony.")
+    print("Zapisano wyniki w:", output)
+    print("Podsumowanie (RMSE, Generalization Gap, Fold Std):")
+    print(summary[["RMSE", "gen_gap_RMSE"]])
